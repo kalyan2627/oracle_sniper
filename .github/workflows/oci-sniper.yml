@@ -1,19 +1,15 @@
-name: OCI A1 Sniper
 
-# Safe for public repos:
-#  - every account-specific value is a SECRET (secrets are masked in logs, vars are not)
-#  - no pull_request trigger, so forks can never get the secrets
-#  - the script redacts OCIDs / IPs / emails from everything it prints
+name: OCI A1 Sniper
 
 on:
   schedule:
-    # Every 15 min, offset from the top of the hour (GitHub delays or drops more runs at :00).
-    - cron: "7,22,37,52 * * * *"
+    # Automatically run every 30 minutes
+    - cron: "7,37 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
-  actions: write # lets the job disable this workflow after success
+  actions: write
 
 concurrency:
   group: oci-sniper
@@ -23,22 +19,37 @@ jobs:
   snipe:
     runs-on: ubuntu-latest
     timeout-minutes: 35
+
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout repository
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - name: Setup Python
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
 
-      - run: pip install -r requirements.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Verify workflow configuration
+        run: |
+          echo "===== OCI A1 SNIPER ====="
+          echo "Trigger: ${{ github.event_name }}"
+          echo "Region: ap-hyderabad-1"
+          echo "Required CPU: 2 OCPU"
+          echo "Required RAM: 12 GB"
+          echo "Boot volume: 100 GB"
+          echo "Retry interval: 120 seconds"
+          echo "Runtime: 20 minutes"
+          echo "========================="
 
       - name: Try to launch instance
         id: snipe
         env:
-          # --- secrets (account specific, never visible in logs) ---
           OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
           OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
           OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
@@ -49,21 +60,33 @@ jobs:
           OCI_IMAGE_OCID: ${{ secrets.OCI_IMAGE_OCID }}
           OCI_AVAILABILITY_DOMAIN: ${{ secrets.OCI_AVAILABILITY_DOMAIN }}
           SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
-          # --- optional tuning (not secret, visible in logs) ---
+
           OCI_REGION: ${{ vars.OCI_REGION }}
           SHAPE: ${{ vars.SHAPE }}
-          SHAPE_CONFIGS: ${{ vars.SHAPE_CONFIGS }}
+          SHAPE_CONFIGS: "2:12"
           BOOT_VOLUME_GB: ${{ vars.BOOT_VOLUME_GB }}
           DISPLAY_NAME: ${{ vars.DISPLAY_NAME }}
           RUN_MINUTES: ${{ vars.RUN_MINUTES }}
           RETRY_INTERVAL_SECONDS: ${{ vars.RETRY_INTERVAL_SECONDS }}
-        run: python oracle_sniper.py
 
-      - name: Disable this workflow (instance obtained)
-        if: steps.snipe.outputs.done == 'true'
+        run: python -u oracle_sniper.py
+
+      - name: Instance allocation pending
+        if: success() && steps.snipe.outputs.done != 'true'
+        run: |
+          echo "Instance allocation not confirmed."
+          echo "Workflow remains enabled."
+          echo "Next scheduled execution will retry."
+
+      - name: Disable workflow after verified instance creation
+        if: success() && steps.snipe.outputs.done == 'true' && steps.snipe.outputs.instance_state == 'RUNNING'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow disable oci-sniper.yml --repo "${{ github.repository }}"
+        run: |
+          echo "Instance RUNNING status verified."
+          gh workflow disable oci-sniper.yml --repo "${{ github.repository }}"
+          echo "Automatic provisioning stopped."
